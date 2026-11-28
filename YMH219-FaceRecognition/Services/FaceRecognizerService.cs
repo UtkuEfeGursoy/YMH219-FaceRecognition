@@ -8,24 +8,69 @@ using OpenCvSharp;
 namespace YMH219_FaceRecognition.Services;
 
 /// <summary>
-/// Yerel gönüllü örnek klasörleri (Dataset/<Etiket>/*.png) üzerinde
-/// normalize görünüm şablonu (Pearson r) + 8x8 uzamsal LBP histogramı (Ki-kare benzerliği) ile
-/// yüz tanıma, katı yabancı reddi ("Tanınmayan Kişi") ve veri seti sıfırlama servisi.
+/// Saf C# dizi işleme tabanlı, çok ölçekli (%90 / %100 / %110) ve yoğun kaymaya dayanıklı
+/// iç yüz ovali şablonu + 4 yatay bant tutarlılığı + 8x8 uzamsal LBP Ki-kare +
+/// 4x4 çakışmalı HOG vektörü ile yüz tanıma, yatay ayna artırımı ve yabancı reddi servisi.
 /// </summary>
 public class FaceRecognizerService
 {
     private const int FaceSize = 128;
-    private const int TemplateSize = 32;
-    private const int GridSize = 8;
-    private const int Bins = 16;
+    private const int GridW = 34;
+    private const int GridH = 36;
+    private const int InnerW = 22;
+    private const int InnerH = 28;
+    private const int InnerLen = InnerW * InnerH; // 616
+    private const int InnerColStart = 4;
+    private const int InnerRowStart = 2;
+    private const int BandCount = 4;
+    private const int BandRows = InnerH / BandCount; // 7
+    private const int BandLen = BandRows * InnerW; // 154
 
-    private readonly List<(string Label, float[] Template, float[] LbpHist)> _samples = new();
+    private const int LbpGrid = 8;
+    private const int LbpBins = 16;
+    private const int HogBlocks = 4;
+    private const int HogBins = 8;
+    private const int HogBlockSize = 48;
+    private const int HogStride = 26;
+
+    private static readonly int[] DenseOffsets = { 0, 1, 2, 3, 4 };
+    private static readonly int[] ScaleOffsets = { 1, 2, 3 };
+
+    private sealed record GalleryEntry(
+        string Label,
+        bool IsMirrored,
+        float[] CenterPatch,
+        float[] LbpHist,
+        float[] HogVec);
+
+    private readonly object _sync = new();
+    private readonly List<GalleryEntry> _samples = new();
     public string DatasetRoot { get; }
 
-    public int SampleCount => _samples.Count;
-    public IReadOnlyDictionary<string, int> LabelCounts =>
-        _samples.GroupBy(s => s.Label, StringComparer.OrdinalIgnoreCase)
-                .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+    public int SampleCount
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _samples.Count(s => !s.IsMirrored);
+            }
+        }
+    }
+
+    public IReadOnlyDictionary<string, int> LabelCounts
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _samples
+                    .Where(s => !s.IsMirrored)
+                    .GroupBy(s => s.Label, StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+            }
+        }
+    }
 
     public FaceRecognizerService(string? datasetRoot = null)
     {
@@ -35,40 +80,46 @@ public class FaceRecognizerService
 
     public int TrainFromDirectory()
     {
-        _samples.Clear();
-        if (!Directory.Exists(DatasetRoot))
+        List<GalleryEntry> loaded = new();
+        if (Directory.Exists(DatasetRoot))
         {
-            return 0;
-        }
-
-        foreach (string labelDir in Directory.GetDirectories(DatasetRoot))
-        {
-            string label = Path.GetFileName(labelDir);
-            if (string.IsNullOrWhiteSpace(label)) continue;
-
-            string[] files = Directory.GetFiles(labelDir, "*.*")
-                .Where(f => f.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ||
-                            f.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase) ||
-                            f.EndsWith(".jpeg", StringComparison.OrdinalIgnoreCase) ||
-                            f.EndsWith(".bmp", StringComparison.OrdinalIgnoreCase))
-                .ToArray();
-
-            foreach (string file in files)
+            foreach (string labelDir in Directory.GetDirectories(DatasetRoot))
             {
-                using Mat img = Cv2.ImRead(file, ImreadModes.Color);
-                if (img.Empty()) continue;
+                string label = Path.GetFileName(labelDir);
+                if (string.IsNullOrWhiteSpace(label)) continue;
 
-                var (template, lbpHist) = ComputeFeatures(img);
-                _samples.Add((label, template, lbpHist));
+                string[] files = Directory.GetFiles(labelDir, "*.*")
+                    .Where(f => f.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ||
+                                f.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase) ||
+                                f.EndsWith(".jpeg", StringComparison.OrdinalIgnoreCase) ||
+                                f.EndsWith(".bmp", StringComparison.OrdinalIgnoreCase))
+                    .ToArray();
+
+                foreach (string file in files)
+                {
+                    using Mat img = Cv2.ImRead(file, ImreadModes.Color);
+                    if (img.Empty()) continue;
+
+                    AddSampleWithMirrorToList(loaded, label, img);
+                }
             }
         }
 
-        return _samples.Count;
+        lock (_sync)
+        {
+            _samples.Clear();
+            _samples.AddRange(loaded);
+            return _samples.Count(s => !s.IsMirrored);
+        }
     }
 
     public void ResetDataset()
     {
-        _samples.Clear();
+        lock (_sync)
+        {
+            _samples.Clear();
+        }
+
         if (Directory.Exists(DatasetRoot))
         {
             foreach (string dir in Directory.GetDirectories(DatasetRoot))
@@ -96,58 +147,100 @@ public class FaceRecognizerService
         Directory.CreateDirectory(labelDir);
 
         using Mat resized = new();
-        Cv2.Resize(bgrFaceCrop, resized, new OpenCvSharp.Size(FaceSize, FaceSize));
+        Cv2.Resize(bgrFaceCrop, resized, new OpenCvSharp.Size(FaceSize, FaceSize), 0, 0, InterpolationFlags.Linear);
 
         string filePath = Path.Combine(labelDir, $"sample_{DateTime.Now:yyyyMMdd_HHmmss_fff}.png");
         Cv2.ImWrite(filePath, resized);
 
-        var (template, lbpHist) = ComputeFeatures(resized);
-        _samples.Add((safeLabel, template, lbpHist));
+        List<GalleryEntry> pair = new(2);
+        AddSampleWithMirrorToList(pair, safeLabel, resized);
+
+        lock (_sync)
+        {
+            _samples.AddRange(pair);
+        }
+
         return filePath;
     }
 
     public (string Label, double ConfidencePercent) Predict(Mat bgrFaceCrop)
     {
-        if (_samples.Count == 0 || bgrFaceCrop.Empty())
+        GalleryEntry[] snapshot;
+        lock (_sync)
         {
-            return ("Tanınmayan Kişi", 0.0);
+            if (_samples.Count == 0 || bgrFaceCrop.Empty())
+            {
+                return ("Tanınmayan Kişi", 0.0);
+            }
+            snapshot = _samples.ToArray();
         }
 
-        var (qTemplate, qLbp) = ComputeFeatures(bgrFaceCrop);
+        var (qPatches, qLbp, qHog) = ExtractQueryFeatures(bgrFaceCrop);
 
         string bestLabel = "Tanınmayan Kişi";
-        double bestCombined = -1.0;
-        double bestTemplateR = -1.0;
+        double bestClassScore = -1.0;
+        double bestMaxR = -1.0;
+        double bestMinBandR = -1.0;
 
-        foreach (var group in _samples.GroupBy(s => s.Label, StringComparer.OrdinalIgnoreCase))
+        foreach (var group in snapshot.GroupBy(s => s.Label, StringComparer.OrdinalIgnoreCase))
         {
-            double maxTemplate = double.MinValue;
-            double maxLbpSim = double.MinValue;
-            double maxCombined = double.MinValue;
+            double top1Combined = -1.0;
+            double top2Combined = -1.0;
+            double top1MaxR = 0.0;
+            double top1MinBandR = 0.0;
+            int count = 0;
 
-            foreach (var sample in group)
+            foreach (GalleryEntry sample in group)
             {
-                double r = DotProduct(qTemplate, sample.Template);
-                double lbpSim = ChiSquareSimilarity(qLbp, sample.LbpHist);
-                double combined = (0.60 * Math.Max(0.0, r)) + (0.40 * lbpSim);
-                if (combined > maxCombined)
+                count++;
+                double maxR = double.MinValue;
+                int bestPatchIdx = 0;
+                for (int s = 0; s < qPatches.Length; s++)
                 {
-                    maxCombined = combined;
-                    maxTemplate = r;
-                    maxLbpSim = lbpSim;
+                    double r = DotProduct(qPatches[s], sample.CenterPatch);
+                    if (r > maxR)
+                    {
+                        maxR = r;
+                        bestPatchIdx = s;
+                    }
+                }
+
+                double minBandR = MinBandCorrelation(qPatches[bestPatchIdx], sample.CenterPatch);
+                double lbpSim = ChiSquareSimilarity(qLbp, sample.LbpHist);
+                double hogDot = Math.Clamp(DotProduct(qHog, sample.HogVec), 0.0, 1.0);
+                double hogSim = Math.Exp(-1.4 * Math.Max(0.0, 2.0 * (1.0 - hogDot)));
+
+                double effR = (0.70 * Math.Max(0.0, maxR)) + (0.30 * Math.Max(0.0, minBandR));
+                double combined = (0.72 * effR) + (0.14 * lbpSim) + (0.14 * hogSim);
+
+                if (combined > top1Combined)
+                {
+                    top2Combined = top1Combined;
+                    top1Combined = combined;
+                    top1MaxR = maxR;
+                    top1MinBandR = minBandR;
+                }
+                else if (combined > top2Combined)
+                {
+                    top2Combined = combined;
                 }
             }
 
-            if (maxCombined > bestCombined)
+            double classScore = count >= 3 && top2Combined > 0.0
+                ? (0.80 * top1Combined) + (0.20 * top2Combined)
+                : top1Combined;
+
+            if (classScore > bestClassScore)
             {
-                bestCombined = maxCombined;
-                bestTemplateR = maxTemplate;
+                bestClassScore = classScore;
+                bestMaxR = top1MaxR;
+                bestMinBandR = top1MinBandR;
                 bestLabel = group.Key;
             }
         }
 
-        double confidence = Math.Clamp(bestCombined * 100.0, 0.0, 99.9);
-        if (bestTemplateR < 0.62 || confidence < 74.0)
+        double confidence = Math.Clamp(bestClassScore * 100.0, 0.0, 99.9);
+        if (bestMaxR < 0.920 || bestMinBandR < 0.875 || confidence < 88.5)
         {
             return ("Tanınmayan Kişi", confidence);
         }
@@ -155,108 +248,286 @@ public class FaceRecognizerService
         return (bestLabel, confidence);
     }
 
-    private static (float[] Template, float[] LbpHist) ComputeFeatures(Mat bgrFace)
+    private static void AddSampleWithMirrorToList(List<GalleryEntry> target, string label, Mat faceMat)
     {
-        using Mat gray = new();
-        if (bgrFace.Channels() == 3)
+        var (origPatch, origLbp, origHog) = ExtractGalleryFeatures(faceMat);
+        target.Add(new GalleryEntry(label, false, origPatch, origLbp, origHog));
+
+        using Mat flipped = new();
+        Cv2.Flip(faceMat, flipped, FlipMode.Y);
+        var (flipPatch, flipLbp, flipHog) = ExtractGalleryFeatures(flipped);
+        target.Add(new GalleryEntry(label, true, flipPatch, flipLbp, flipHog));
+    }
+
+    private static (float[] CenterPatch, float[] LbpHist, float[] HogVec) ExtractGalleryFeatures(Mat bgrFace)
+    {
+        using Mat gray = ToGray(bgrFace);
+        byte[] norm128 = BuildNormalized128(gray);
+        byte[] grid100 = BuildPatchGrid34x36(gray);
+
+        float[] centerPatch = ExtractZNormalizedInnerOval(grid100, 2, 2);
+        float[] lbpHist = ComputeLbpHistogram(norm128);
+        float[] hogVec = ComputeOverlappingHog(norm128);
+        return (centerPatch, lbpHist, hogVec);
+    }
+
+    private static (float[][] Patches, float[] LbpHist, float[] HogVec) ExtractQueryFeatures(Mat bgrFace)
+    {
+        using Mat gray = ToGray(bgrFace);
+        byte[] norm128 = BuildNormalized128(gray);
+
+        float[][] patches = new float[25 + 9 + 9][];
+        int pIdx = 0;
+
+        // Ölçek 1.00x: yoğun 5x5 kayma araması
+        byte[] grid100 = BuildPatchGrid34x36(gray);
+        foreach (int oy in DenseOffsets)
+        {
+            foreach (int ox in DenseOffsets)
+            {
+                patches[pIdx++] = ExtractZNormalizedInnerOval(grid100, ox, oy);
+            }
+        }
+
+        // Ölçek 0.90x (%90 merkez kırpma)
+        int cW = Math.Max(4, (int)Math.Round(gray.Width * 0.90));
+        int cH = Math.Max(4, (int)Math.Round(gray.Height * 0.90));
+        int cX = Math.Max(0, (gray.Width - cW) / 2);
+        int cY = Math.Max(0, (gray.Height - cH) / 2);
+        using (Mat zoomIn = new(gray, new Rect(cX, cY, Math.Min(cW, gray.Width - cX), Math.Min(cH, gray.Height - cY))))
+        {
+            byte[] grid090 = BuildPatchGrid34x36(zoomIn);
+            foreach (int oy in ScaleOffsets)
+            {
+                foreach (int ox in ScaleOffsets)
+                {
+                    patches[pIdx++] = ExtractZNormalizedInnerOval(grid090, ox, oy);
+                }
+            }
+        }
+
+        // Ölçek 1.10x (%5 kenar dolgulu)
+        int padX = Math.Max(1, (int)Math.Round(gray.Width * 0.05));
+        int padY = Math.Max(1, (int)Math.Round(gray.Height * 0.05));
+        using (Mat zoomOut = new())
+        {
+            Cv2.CopyMakeBorder(gray, zoomOut, padY, padY, padX, padX, BorderTypes.Replicate);
+            byte[] grid110 = BuildPatchGrid34x36(zoomOut);
+            foreach (int oy in ScaleOffsets)
+            {
+                foreach (int ox in ScaleOffsets)
+                {
+                    patches[pIdx++] = ExtractZNormalizedInnerOval(grid110, ox, oy);
+                }
+            }
+        }
+
+        float[] lbpHist = ComputeLbpHistogram(norm128);
+        float[] hogVec = ComputeOverlappingHog(norm128);
+        return (patches, lbpHist, hogVec);
+    }
+
+    private static Mat ToGray(Mat bgrFace)
+    {
+        Mat gray = new();
+        if (bgrFace.Channels() >= 3)
             Cv2.CvtColor(bgrFace, gray, ColorConversionCodes.BGR2GRAY);
         else
             bgrFace.CopyTo(gray);
+        return gray;
+    }
 
-        // Yüz çevresindeki saç/arka plan etkisini azaltmak için %10 iç kırpma
-        int padX = Math.Max(1, (int)(gray.Width * 0.10));
-        int padY = Math.Max(1, (int)(gray.Height * 0.10));
-        Rect inner = gray.Width > 20 && gray.Height > 20
-            ? new Rect(padX, padY, gray.Width - 2 * padX, gray.Height - 2 * padY)
+    private static byte[] BuildNormalized128(Mat gray)
+    {
+        int padX = Math.Max(1, (int)(gray.Width * 0.08));
+        int padY = Math.Max(1, (int)(gray.Height * 0.06));
+        Rect inner = gray.Width > 24 && gray.Height > 24
+            ? new Rect(padX, padY, gray.Width - (2 * padX), gray.Height - (2 * padY))
             : new Rect(0, 0, gray.Width, gray.Height);
+
         using Mat cropped = new(gray, inner);
-
         using Mat normalized = new();
-        Cv2.Resize(cropped, normalized, new OpenCvSharp.Size(FaceSize, FaceSize));
+        Cv2.Resize(cropped, normalized, new OpenCvSharp.Size(FaceSize, FaceSize), 0, 0, InterpolationFlags.Linear);
         Cv2.EqualizeHist(normalized, normalized);
+        normalized.GetArray(out byte[] bytes);
+        return bytes;
+    }
 
-        // 1) Z-normalize edilmiş 32x32 görünüm şablonu (Pearson r için birim vektör)
-        using Mat small = new();
-        Cv2.Resize(normalized, small, new OpenCvSharp.Size(TemplateSize, TemplateSize));
-        float[] template = new float[TemplateSize * TemplateSize];
+    private static byte[] BuildPatchGrid34x36(Mat gray)
+    {
+        using Mat blurred = new();
+        Cv2.GaussianBlur(gray, blurred, new OpenCvSharp.Size(5, 5), 1.0);
+        using Mat resized = new();
+        Cv2.Resize(blurred, resized, new OpenCvSharp.Size(GridW, GridH), 0, 0, InterpolationFlags.Area);
+        resized.GetArray(out byte[] bytes);
+        return bytes;
+    }
+
+    private static float[] ExtractZNormalizedInnerOval(byte[] grid, int offsetX, int offsetY)
+    {
+        float[] patch = new float[InnerLen];
         double sum = 0;
-        for (int y = 0; y < TemplateSize; y++)
+        int dst = 0;
+
+        for (int y = 0; y < InnerH; y++)
         {
-            for (int x = 0; x < TemplateSize; x++)
+            int srcRow = (offsetY + InnerRowStart + y) * GridW + offsetX + InnerColStart;
+            for (int x = 0; x < InnerW; x++)
             {
-                float v = small.At<byte>(y, x);
-                template[y * TemplateSize + x] = v;
+                float v = grid[srcRow + x];
+                patch[dst++] = v;
                 sum += v;
             }
         }
-        float mean = (float)(sum / template.Length);
-        double normSq = 0;
-        for (int i = 0; i < template.Length; i++)
-        {
-            template[i] -= mean;
-            normSq += template[i] * template[i];
-        }
-        float invNorm = normSq > 1e-6 ? (float)(1.0 / Math.Sqrt(normSq)) : 0f;
-        for (int i = 0; i < template.Length; i++) template[i] *= invNorm;
 
-        // 2) 3x3 LBP kodu + 8x8 uzamsal histogram
-        byte[,] lbp = new byte[FaceSize, FaceSize];
+        float mean = (float)(sum / InnerLen);
+        double normSq = 0;
+        for (int i = 0; i < InnerLen; i++)
+        {
+            float d = patch[i] - mean;
+            patch[i] = d;
+            normSq += d * d;
+        }
+
+        float invNorm = normSq > 1e-6 ? (float)(1.0 / Math.Sqrt(normSq)) : 0f;
+        for (int i = 0; i < InnerLen; i++)
+        {
+            patch[i] *= invNorm;
+        }
+
+        return patch;
+    }
+
+    private static double MinBandCorrelation(float[] a, float[] b)
+    {
+        double minR = double.MaxValue;
+        for (int band = 0; band < BandCount; band++)
+        {
+            int start = band * BandLen;
+            int end = start + BandLen;
+
+            double meanA = 0;
+            double meanB = 0;
+            for (int i = start; i < end; i++)
+            {
+                meanA += a[i];
+                meanB += b[i];
+            }
+            meanA /= BandLen;
+            meanB /= BandLen;
+
+            double num = 0;
+            double varA = 0;
+            double varB = 0;
+            for (int i = start; i < end; i++)
+            {
+                double da = a[i] - meanA;
+                double db = b[i] - meanB;
+                num += da * db;
+                varA += da * da;
+                varB += db * db;
+            }
+
+            double denom = Math.Sqrt(varA * varB);
+            double r = denom > 1e-7 ? num / denom : 0.0;
+            if (r < minR) minR = r;
+        }
+        return minR;
+    }
+
+    private static float[] ComputeLbpHistogram(byte[] norm128)
+    {
+        float[] hist = new float[LbpGrid * LbpGrid * LbpBins];
+        int cellSize = FaceSize / LbpGrid; // 16
+
         for (int y = 1; y < FaceSize - 1; y++)
         {
+            int gy = y / cellSize;
+            int row = y * FaceSize;
+            int rowPrev = row - FaceSize;
+            int rowNext = row + FaceSize;
+
             for (int x = 1; x < FaceSize - 1; x++)
             {
-                byte c = normalized.At<byte>(y, x);
-                byte code = 0;
-                if (normalized.At<byte>(y - 1, x - 1) >= c) code |= 1 << 7;
-                if (normalized.At<byte>(y - 1, x) >= c) code |= 1 << 6;
-                if (normalized.At<byte>(y - 1, x + 1) >= c) code |= 1 << 5;
-                if (normalized.At<byte>(y, x + 1) >= c) code |= 1 << 4;
-                if (normalized.At<byte>(y + 1, x + 1) >= c) code |= 1 << 3;
-                if (normalized.At<byte>(y + 1, x) >= c) code |= 1 << 2;
-                if (normalized.At<byte>(y + 1, x - 1) >= c) code |= 1 << 1;
-                if (normalized.At<byte>(y, x - 1) >= c) code |= 1 << 0;
-                lbp[y, x] = code;
+                byte c = norm128[row + x];
+                int code = 0;
+                if (norm128[rowPrev + x - 1] >= c) code |= 128;
+                if (norm128[rowPrev + x] >= c) code |= 64;
+                if (norm128[rowPrev + x + 1] >= c) code |= 32;
+                if (norm128[row + x + 1] >= c) code |= 16;
+                if (norm128[rowNext + x + 1] >= c) code |= 8;
+                if (norm128[rowNext + x] >= c) code |= 4;
+                if (norm128[rowNext + x - 1] >= c) code |= 2;
+                if (norm128[row + x - 1] >= c) code |= 1;
+
+                int gx = x / cellSize;
+                int offset = (gy * LbpGrid + gx) * LbpBins;
+                hist[offset + (code >> 4)] += 1f;
             }
         }
 
-        float[] lbpHist = new float[GridSize * GridSize * Bins];
-        int cellSize = FaceSize / GridSize;
-        int offset = 0;
-
-        for (int gy = 0; gy < GridSize; gy++)
+        for (int cell = 0; cell < LbpGrid * LbpGrid; cell++)
         {
-            for (int gx = 0; gx < GridSize; gx++)
+            int offset = cell * LbpBins;
+            float sum = 0f;
+            for (int b = 0; b < LbpBins; b++) sum += hist[offset + b];
+            if (sum > 0f)
             {
-                int startY = gy * cellSize;
-                int startX = gx * cellSize;
-                float cellSum = 0;
+                float inv = 1f / sum;
+                for (int b = 0; b < LbpBins; b++) hist[offset + b] *= inv;
+            }
+        }
 
-                for (int y = startY; y < startY + cellSize; y++)
+        return hist;
+    }
+
+    private static float[] ComputeOverlappingHog(byte[] norm128)
+    {
+        float[] hog = new float[HogBlocks * HogBlocks * HogBins];
+        const float InvPi = 1f / MathF.PI;
+
+        int blockIdx = 0;
+        for (int by = 0; by < HogBlocks; by++)
+        {
+            int yStart = Math.Max(1, by * HogStride);
+            int yEnd = Math.Min(FaceSize - 1, (by * HogStride) + HogBlockSize);
+
+            for (int bx = 0; bx < HogBlocks; bx++)
+            {
+                int xStart = Math.Max(1, bx * HogStride);
+                int xEnd = Math.Min(FaceSize - 1, (bx * HogStride) + HogBlockSize);
+                int offset = blockIdx * HogBins;
+
+                for (int y = yStart; y < yEnd; y++)
                 {
-                    for (int x = startX; x < startX + cellSize; x++)
+                    int row = y * FaceSize;
+                    int rowPrev = row - FaceSize;
+                    int rowNext = row + FaceSize;
+
+                    for (int x = xStart; x < xEnd; x++)
                     {
-                        int bin = lbp[y, x] * Bins / 256;
-                        lbpHist[offset + bin] += 1f;
-                        cellSum += 1f;
+                        float gx = norm128[row + x + 1] - norm128[row + x - 1];
+                        float gy = norm128[rowNext + x] - norm128[rowPrev + x];
+                        float mag = MathF.Sqrt((gx * gx) + (gy * gy));
+                        if (mag < 1e-4f) continue;
+
+                        float angle = MathF.Atan2(gy, gx);
+                        if (angle < 0f) angle += MathF.PI;
+                        int bin = Math.Clamp((int)(angle * InvPi * HogBins), 0, HogBins - 1);
+                        hog[offset + bin] += mag;
                     }
                 }
 
-                if (cellSum > 0)
-                {
-                    for (int b = 0; b < Bins; b++) lbpHist[offset + b] /= cellSum;
-                }
-                offset += Bins;
+                blockIdx++;
             }
         }
 
-        return (template, lbpHist);
-    }
+        double normSq = 0;
+        for (int i = 0; i < hog.Length; i++) normSq += hog[i] * hog[i];
+        float invNorm = normSq > 1e-6 ? (float)(1.0 / Math.Sqrt(normSq)) : 0f;
+        for (int i = 0; i < hog.Length; i++) hog[i] *= invNorm;
 
-    private static double DotProduct(float[] a, float[] b)
-    {
-        double dot = 0;
-        for (int i = 0; i < a.Length; i++) dot += a[i] * b[i];
-        return dot;
+        return hog;
     }
 
     private static double ChiSquareSimilarity(float[] a, float[] b)
@@ -271,8 +542,15 @@ public class FaceRecognizerService
                 chiSq += (diff * diff) / s;
             }
         }
-        double normChi = chiSq / (GridSize * GridSize);
-        return Math.Exp(-1.2 * normChi);
+        double normChi = chiSq / (LbpGrid * LbpGrid);
+        return Math.Exp(-1.5 * normChi);
+    }
+
+    private static double DotProduct(float[] a, float[] b)
+    {
+        double dot = 0;
+        for (int i = 0; i < a.Length; i++) dot += a[i] * b[i];
+        return dot;
     }
 
     private static string SanitizeLabel(string label)

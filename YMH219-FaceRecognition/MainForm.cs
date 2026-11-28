@@ -1,10 +1,14 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using OpenCvSharp;
 using OpenCvSharp.Extensions;
@@ -20,15 +24,28 @@ public partial class MainForm : Form
 
     private FaceDetectorService? _detector;
     private readonly FaceRecognizerService _recognizer;
+    private readonly FaceTrackerService _tracker;
     private readonly CameraService _camera;
+
+    private readonly Font _tagFont = new("Segoe UI", 9.5F, FontStyle.Bold);
+    private readonly Font _listLblFont = new("Segoe UI", 9.2F, FontStyle.Bold);
+    private readonly Font _listPctFont = new("Consolas", 8.8F, FontStyle.Bold);
+    private readonly Font _reticleTitleFont = new("Consolas", 11.5F, FontStyle.Bold);
+    private readonly Font _reticleSubFont = new("Segoe UI", 9F, FontStyle.Regular);
 
     private Mat? _lastRawFrame;
     private Rect[] _lastFaceRects = Array.Empty<Rect>();
+    private int _isProcessingFrame;
+    private long _lastCameraSeq;
+    private int _selectedTrackId = -1;
+    private DateTime _lastUiCommitAt = DateTime.MinValue;
+    private double _fpsEma = 30.0;
 
     public MainForm()
     {
         InitializeComponent();
         _recognizer = new FaceRecognizerService();
+        _tracker = new FaceTrackerService();
         _camera = new CameraService();
     }
 
@@ -39,7 +56,7 @@ public partial class MainForm : Form
             _detector = new FaceDetectorService();
             int loadedSamples = _recognizer.TrainFromDirectory();
             RefreshDatasetList();
-            SetModelBadge("Model Hazır (Haar + LBPH)", VisionTheme.CyanSoft, Color.FromArgb(165, 243, 252));
+            SetModelBadge("Model Hazır (Haar + 3-Katmanlı Biyometrik)", VisionTheme.CyanSoft, Color.FromArgb(165, 243, 252));
             lblStageStatus.Text = loadedSamples == 0 ? "Veri seti boş (0)" : $"{loadedSamples} örnek hazır";
 
             string[] args = Environment.GetCommandLineArgs();
@@ -66,6 +83,7 @@ public partial class MainForm : Form
         if (!File.Exists(demoPath)) return;
 
         _recognizer.ResetDataset();
+        _tracker.Reset();
         LoadAndProcessImage(demoPath);
         if (_lastRawFrame is not null && _lastFaceRects.Length > 0)
         {
@@ -73,9 +91,9 @@ public partial class MainForm : Form
             using Mat crop = new(_lastRawFrame, first);
             _recognizer.AddSample(crop, "Utku_Ornek");
             RefreshDatasetList();
-            ProcessAndDisplayFrame(_lastRawFrame);
+            _tracker.Reset();
+            ProcessFrameImmediate(_lastRawFrame, isStaticImage: true, statusOverride: "Karışık doğrulama");
             SetModelBadge("1 Tanındı (Yeşil) • 1 Yabancı (Kırmızı)", VisionTheme.EmeraldSoft, Color.FromArgb(167, 243, 208));
-            lblStageStatus.Text = "Karışık doğrulama";
         }
     }
 
@@ -96,11 +114,15 @@ public partial class MainForm : Form
 
         try
         {
+            _tracker.Reset();
+            _lastCameraSeq = 0;
+            _lastUiCommitAt = DateTime.MinValue;
+            _fpsEma = 30.0;
             _camera.Start(0);
             cameraTimer.Start();
             btnKameraBaslat.Enabled = false;
             btnKameraDurdur.Enabled = true;
-            SetModelBadge("Canlı Kamera Aktif (25 FPS)", VisionTheme.EmeraldSoft, Color.FromArgb(167, 243, 208));
+            SetModelBadge("Canlı Kamera Aktif (Asenkron)", VisionTheme.EmeraldSoft, Color.FromArgb(167, 243, 208));
             lblStageStatus.Text = "Kamera açık";
         }
         catch (Exception ex)
@@ -116,6 +138,7 @@ public partial class MainForm : Form
     {
         cameraTimer.Stop();
         _camera.Stop();
+        _tracker.Reset();
         btnKameraBaslat.Enabled = true;
         btnKameraDurdur.Enabled = false;
         SetModelBadge("Kamera Durduruldu", VisionTheme.CardBg, VisionTheme.TextDim);
@@ -154,7 +177,7 @@ public partial class MainForm : Form
             using Mat loaded = Cv2.ImRead(imagePath, ImreadModes.Color);
             if (loaded.Empty()) throw new InvalidDataException("Seçilen görüntü dosyası okunamadı.");
 
-            ProcessAndDisplayFrame(loaded);
+            double procMs = ProcessFrameImmediate(loaded, isStaticImage: true, statusOverride: null);
             int knownCount = 0;
             foreach (var item in lstAlgilananYuzler.Items)
             {
@@ -168,7 +191,7 @@ public partial class MainForm : Form
             {
                 SetModelBadge($"Görüntü İşlendi • {_lastFaceRects.Length} Yüz", VisionTheme.EmeraldSoft, Color.FromArgb(167, 243, 208));
             }
-            lblStageStatus.Text = Path.GetFileName(imagePath);
+            lblStageStatus.Text = $"{Path.GetFileName(imagePath)} • {procMs:F1} ms";
         }
         catch (Exception ex)
         {
@@ -178,86 +201,188 @@ public partial class MainForm : Form
 
     private void CameraTimer_Tick(object? sender, EventArgs e)
     {
-        using Mat frame = new();
-        if (_camera.ReadFrame(frame)) ProcessAndDisplayFrame(frame);
+        if (_detector is null) return;
+        if (Interlocked.CompareExchange(ref _isProcessingFrame, 1, 0) != 0) return;
+
+        if (!_camera.TryGetLatestFrame(ref _lastCameraSeq, out Mat? rawFrame) || rawFrame is null)
+        {
+            Interlocked.Exchange(ref _isProcessingFrame, 0);
+            return;
+        }
+
+        Task.Run(() => ProcessLiveFrameWorker(rawFrame));
     }
 
-    private static bool IsKnownFace(DetectedFace df) =>
-        df.PredictedLabel is not ("Tanınmayan Kişi" or "Bilinmeyen" or "Eğitilmedi");
-
-    private void ProcessAndDisplayFrame(Mat sourceFrame)
+    private void ProcessLiveFrameWorker(Mat rawFrame)
     {
-        if (_detector is null || sourceFrame.Empty()) return;
-
-        Mat nextRaw = sourceFrame.Clone();
-        if (!ReferenceEquals(_lastRawFrame, nextRaw))
+        Bitmap? bmp = null;
+        bool handedOffToUi = false;
+        try
         {
-            _lastRawFrame?.Dispose();
-            _lastRawFrame = nextRaw;
-        }
-
-        Rect[] faces = _detector.DetectFaces(_lastRawFrame);
-        _lastFaceRects = faces;
-
-        List<DetectedFace> detectedList = new();
-        foreach (Rect rect in faces)
-        {
-            Rect clamped = ClampRect(rect, _lastRawFrame.Width, _lastRawFrame.Height);
-            using Mat faceCrop = new(_lastRawFrame, clamped);
-            var (label, confidence) = _recognizer.Predict(faceCrop);
-
-            detectedList.Add(new DetectedFace
+            if (_detector is null || rawFrame.Empty() || IsDisposed || !IsHandleCreated)
             {
-                BoundingBox = clamped,
-                PredictedLabel = label,
-                Confidence = confidence,
-                Timestamp = DateTime.Now
+                return;
+            }
+
+            Stopwatch sw = Stopwatch.StartNew();
+            Rect[] rawFaces = _detector.DetectFaces(rawFrame);
+            List<DetectedFace> detectedList = _tracker.Update(
+                rawFaces,
+                rect =>
+                {
+                    Rect clamped = ClampRect(rect, rawFrame.Width, rawFrame.Height);
+                    using Mat crop = new(rawFrame, clamped);
+                    return _recognizer.Predict(crop);
+                },
+                rawFrame.Width,
+                rawFrame.Height,
+                isStaticImage: false);
+
+            bmp = RenderAnnotatedBitmap(rawFrame, detectedList);
+            sw.Stop();
+            double procMs = sw.Elapsed.TotalMilliseconds;
+
+            if (IsDisposed || !IsHandleCreated) return;
+
+            BeginInvoke(() =>
+            {
+                try
+                {
+                    if (IsDisposed)
+                    {
+                        rawFrame.Dispose();
+                        bmp.Dispose();
+                        return;
+                    }
+
+                    DateTime now = DateTime.UtcNow;
+                    if (_lastUiCommitAt != DateTime.MinValue)
+                    {
+                        double deltaSec = (now - _lastUiCommitAt).TotalSeconds;
+                        if (deltaSec > 0.002 && deltaSec < 2.0)
+                        {
+                            double instFps = 1.0 / deltaSec;
+                            _fpsEma = (0.25 * instFps) + (0.75 * _fpsEma);
+                        }
+                    }
+                    _lastUiCommitAt = now;
+
+                    ApplyProcessedFrameToUi(
+                        rawFrame,
+                        bmp,
+                        detectedList,
+                        statusText: $"Canlı • {procMs:F1} ms • {_fpsEma:F0} FPS");
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _isProcessingFrame, 0);
+                }
             });
+            handedOffToUi = true;
         }
-
-        Bitmap bmp = BitmapConverter.ToBitmap(_lastRawFrame);
-        using (Graphics g = Graphics.FromImage(bmp))
+        catch
         {
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-
-            foreach (DetectedFace df in detectedList)
+            // Kamera kapanışı sırasında oluşabilecek kare hatalarını yut ve kilidi bırak
+        }
+        finally
+        {
+            if (!handedOffToUi)
             {
-                bool known = IsKnownFace(df);
-                Color boxColor = known ? VisionTheme.Emerald : UnknownRed;
-                Rectangle r = new(df.BoundingBox.X, df.BoundingBox.Y, df.BoundingBox.Width, df.BoundingBox.Height);
-
-                using Pen borderPen = new(Color.FromArgb(205, boxColor), 2.2f);
-                g.DrawRectangle(borderPen, r);
-
-                int cLen = Math.Max(12, Math.Min(r.Width, r.Height) / 5);
-                using Pen cornerPen = new(boxColor, 3.8f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-                g.DrawLines(cornerPen, new[] { new System.Drawing.Point(r.Left, r.Top + cLen), new System.Drawing.Point(r.Left, r.Top), new System.Drawing.Point(r.Left + cLen, r.Top) });
-                g.DrawLines(cornerPen, new[] { new System.Drawing.Point(r.Right - cLen, r.Top), new System.Drawing.Point(r.Right, r.Top), new System.Drawing.Point(r.Right, r.Top + cLen) });
-                g.DrawLines(cornerPen, new[] { new System.Drawing.Point(r.Left, r.Bottom - cLen), new System.Drawing.Point(r.Left, r.Bottom), new System.Drawing.Point(r.Left + cLen, r.Bottom) });
-                g.DrawLines(cornerPen, new[] { new System.Drawing.Point(r.Right - cLen, r.Bottom), new System.Drawing.Point(r.Right, r.Bottom), new System.Drawing.Point(r.Right, r.Bottom - cLen) });
-
-                string tag = known
-                    ? $"{df.PredictedLabel} • %{df.Confidence:F1}"
-                    : _recognizer.SampleCount == 0
-                        ? "Tanınmayan Kişi"
-                        : $"Tanınmayan Kişi • %{df.Confidence:F0}";
-
-                using Font tagFont = new("Segoe UI", 9.5F, FontStyle.Bold);
-                System.Drawing.Size tagSize = TextRenderer.MeasureText(tag, tagFont);
-                int pillW = tagSize.Width + 16;
-                int pillH = 24;
-                int pillY = Math.Max(4, r.Top - pillH - 6);
-                RectangleF pillRect = new(r.Left, pillY, pillW, pillH);
-
-                using GraphicsPath pillPath = VisionTheme.CreateRoundedRect(pillRect, 8f);
-                using SolidBrush pillBg = new(boxColor);
-                g.FillPath(pillBg, pillPath);
-
-                TextRenderer.DrawText(g, tag, tagFont, Rectangle.Round(pillRect), Color.White,
-                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+                bmp?.Dispose();
+                rawFrame.Dispose();
+                Interlocked.Exchange(ref _isProcessingFrame, 0);
             }
         }
+    }
+
+    private double ProcessFrameImmediate(Mat sourceFrame, bool isStaticImage, string? statusOverride)
+    {
+        if (_detector is null || sourceFrame.Empty()) return 0.0;
+
+        Stopwatch sw = Stopwatch.StartNew();
+        Mat nextRaw = sourceFrame.Clone();
+        Rect[] faces = _detector.DetectFaces(nextRaw);
+        List<DetectedFace> detectedList = _tracker.Update(
+            faces,
+            rect =>
+            {
+                Rect clamped = ClampRect(rect, nextRaw.Width, nextRaw.Height);
+                using Mat crop = new(nextRaw, clamped);
+                return _recognizer.Predict(crop);
+            },
+            nextRaw.Width,
+            nextRaw.Height,
+            isStaticImage);
+
+        Bitmap bmp = RenderAnnotatedBitmap(nextRaw, detectedList);
+        sw.Stop();
+
+        ApplyProcessedFrameToUi(nextRaw, bmp, detectedList, statusOverride);
+        return sw.Elapsed.TotalMilliseconds;
+    }
+
+    private Bitmap RenderAnnotatedBitmap(Mat rawFrame, List<DetectedFace> detectedList)
+    {
+        Bitmap bmp = BitmapConverter.ToBitmap(rawFrame);
+        using Graphics g = Graphics.FromImage(bmp);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+
+        int registeredCount = _recognizer.SampleCount;
+
+        foreach (DetectedFace df in detectedList)
+        {
+            bool known = IsKnownFace(df);
+            Color boxColor = known ? VisionTheme.Emerald : UnknownRed;
+            Rectangle r = new(df.BoundingBox.X, df.BoundingBox.Y, df.BoundingBox.Width, df.BoundingBox.Height);
+
+            using Pen borderPen = new(Color.FromArgb(205, boxColor), 2.2f);
+            g.DrawRectangle(borderPen, r);
+
+            int cLen = Math.Max(12, Math.Min(r.Width, r.Height) / 5);
+            using Pen cornerPen = new(boxColor, 3.8f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            g.DrawLines(cornerPen, new[] { new System.Drawing.Point(r.Left, r.Top + cLen), new System.Drawing.Point(r.Left, r.Top), new System.Drawing.Point(r.Left + cLen, r.Top) });
+            g.DrawLines(cornerPen, new[] { new System.Drawing.Point(r.Right - cLen, r.Top), new System.Drawing.Point(r.Right, r.Top), new System.Drawing.Point(r.Right, r.Top + cLen) });
+            g.DrawLines(cornerPen, new[] { new System.Drawing.Point(r.Left, r.Bottom - cLen), new System.Drawing.Point(r.Left, r.Bottom), new System.Drawing.Point(r.Left + cLen, r.Bottom) });
+            g.DrawLines(cornerPen, new[] { new System.Drawing.Point(r.Right - cLen, r.Bottom), new System.Drawing.Point(r.Right, r.Bottom), new System.Drawing.Point(r.Right, r.Bottom - cLen) });
+
+            string tag = known
+                ? $"{df.PredictedLabel} • %{df.Confidence:F1}"
+                : registeredCount == 0
+                    ? "Tanınmayan Kişi"
+                    : $"Tanınmayan Kişi • %{df.Confidence:F0}";
+
+            System.Drawing.Size tagSize = TextRenderer.MeasureText(tag, _tagFont);
+            int pillW = tagSize.Width + 16;
+            int pillH = 24;
+            int pillY = Math.Max(4, r.Top - pillH - 6);
+            RectangleF pillRect = new(r.Left, pillY, pillW, pillH);
+
+            using GraphicsPath pillPath = VisionTheme.CreateRoundedRect(pillRect, 8f);
+            using SolidBrush pillBg = new(boxColor);
+            g.FillPath(pillBg, pillPath);
+
+            TextRenderer.DrawText(g, tag, _tagFont, Rectangle.Round(pillRect), Color.White,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+        }
+
+        return bmp;
+    }
+
+    private void ApplyProcessedFrameToUi(
+        Mat nextRaw,
+        Bitmap bmp,
+        List<DetectedFace> detectedList,
+        string? statusText)
+    {
+        Mat? oldRaw = _lastRawFrame;
+        _lastRawFrame = nextRaw;
+        if (oldRaw is not null && !ReferenceEquals(oldRaw, nextRaw))
+        {
+            oldRaw.Dispose();
+        }
+
+        _lastFaceRects = detectedList.Select(d => d.BoundingBox).ToArray();
 
         Image? oldImage = picGoruntu.Image;
         picGoruntu.Image = bmp;
@@ -265,18 +390,50 @@ public partial class MainForm : Form
 
         tileAlgilanan.UpdateMetric("Algılanan Yüz", detectedList.Count.ToString());
 
+        int prevTrackId = _selectedTrackId;
         lstAlgilananYuzler.BeginUpdate();
         try
         {
             lstAlgilananYuzler.Items.Clear();
-            foreach (DetectedFace df in detectedList) lstAlgilananYuzler.Items.Add(df);
-            if (lstAlgilananYuzler.Items.Count > 0) lstAlgilananYuzler.SelectedIndex = 0;
+            int matchIndex = -1;
+            for (int i = 0; i < detectedList.Count; i++)
+            {
+                lstAlgilananYuzler.Items.Add(detectedList[i]);
+                if (detectedList[i].TrackId == prevTrackId) matchIndex = i;
+            }
+
+            if (detectedList.Count > 0)
+            {
+                int nextIdx = matchIndex >= 0 ? matchIndex : 0;
+                lstAlgilananYuzler.SelectedIndex = nextIdx;
+                _selectedTrackId = detectedList[nextIdx].TrackId;
+            }
+            else
+            {
+                _selectedTrackId = -1;
+            }
         }
         finally
         {
             lstAlgilananYuzler.EndUpdate();
         }
+
+        if (!string.IsNullOrWhiteSpace(statusText))
+        {
+            lblStageStatus.Text = statusText;
+        }
     }
+
+    private void LstAlgilananYuzler_SelectedIndexChanged(object? sender, EventArgs e)
+    {
+        if (lstAlgilananYuzler.SelectedItem is DetectedFace df)
+        {
+            _selectedTrackId = df.TrackId;
+        }
+    }
+
+    private static bool IsKnownFace(DetectedFace df) =>
+        df.PredictedLabel is not ("Tanınmayan Kişi" or "Bilinmeyen" or "Eğitilmedi");
 
     private void BtnOrnekEkle_Click(object? sender, EventArgs e)
     {
@@ -296,14 +453,17 @@ public partial class MainForm : Form
 
         try
         {
-            int idx = Math.Clamp(lstAlgilananYuzler.SelectedIndex, 0, _lastFaceRects.Length - 1);
-            Rect target = ClampRect(_lastFaceRects[idx], _lastRawFrame.Width, _lastRawFrame.Height);
+            Rect rawTarget = lstAlgilananYuzler.SelectedItem is DetectedFace selected
+                ? selected.BoundingBox
+                : _lastFaceRects[Math.Clamp(lstAlgilananYuzler.SelectedIndex, 0, _lastFaceRects.Length - 1)];
+
+            Rect target = ClampRect(rawTarget, _lastRawFrame.Width, _lastRawFrame.Height);
             using Mat crop = new(_lastRawFrame, target);
             string savedPath = _recognizer.AddSample(crop, label);
             RefreshDatasetList();
-            ProcessAndDisplayFrame(_lastRawFrame);
+            _tracker.Reset();
+            ProcessFrameImmediate(_lastRawFrame, isStaticImage: true, statusOverride: $"Örnek eklendi: {Path.GetFileName(savedPath)}");
             SetModelBadge($"Eğitildi: {label}", VisionTheme.EmeraldSoft, Color.FromArgb(167, 243, 208));
-            lblStageStatus.Text = $"Örnek eklendi: {Path.GetFileName(savedPath)}";
         }
         catch (Exception ex)
         {
@@ -316,13 +476,17 @@ public partial class MainForm : Form
         try
         {
             _recognizer.ResetDataset();
+            _tracker.Reset();
             RefreshDatasetList();
             if (_lastRawFrame is not null && !_lastRawFrame.Empty())
             {
-                ProcessAndDisplayFrame(_lastRawFrame);
+                ProcessFrameImmediate(_lastRawFrame, isStaticImage: true, statusOverride: "Tüm yüz verileri silindi");
+            }
+            else
+            {
+                lblStageStatus.Text = "Tüm yüz verileri silindi";
             }
             SetModelBadge("Veri Seti Sıfırlandı", VisionTheme.RoseSoft, Color.FromArgb(254, 205, 211));
-            lblStageStatus.Text = "Tüm yüz verileri silindi";
         }
         catch (Exception ex)
         {
@@ -342,8 +506,11 @@ public partial class MainForm : Form
         {
             string capturesDir = Path.Combine(AppContext.BaseDirectory, "Captures");
             Directory.CreateDirectory(capturesDir);
-            int idx = Math.Clamp(lstAlgilananYuzler.SelectedIndex, 0, _lastFaceRects.Length - 1);
-            Rect target = ClampRect(_lastFaceRects[idx], _lastRawFrame.Width, _lastRawFrame.Height);
+            Rect rawTarget = lstAlgilananYuzler.SelectedItem is DetectedFace selected
+                ? selected.BoundingBox
+                : _lastFaceRects[Math.Clamp(lstAlgilananYuzler.SelectedIndex, 0, _lastFaceRects.Length - 1)];
+
+            Rect target = ClampRect(rawTarget, _lastRawFrame.Width, _lastRawFrame.Height);
             using Mat crop = new(_lastRawFrame, target);
             string outFile = Path.Combine(capturesDir, $"face_{DateTime.Now:yyyyMMdd_HHmmss}.png");
             Cv2.ImWrite(outFile, crop);
@@ -404,16 +571,14 @@ public partial class MainForm : Form
         bool known = IsKnownFace(df);
         Color accent = known ? VisionTheme.Emerald : UnknownRed;
 
-        using Font lblFont = new("Segoe UI", 9.2F, FontStyle.Bold);
-        using Font pctFont = new("Consolas", 8.8F, FontStyle.Bold);
-
-        string displayTitle = known ? df.PredictedLabel : $"#{e.Index + 1} {df.PredictedLabel}";
-        TextRenderer.DrawText(g, displayTitle, lblFont,
+        int idNum = df.TrackId > 0 ? df.TrackId : e.Index + 1;
+        string displayTitle = known ? df.PredictedLabel : $"#{idNum} {df.PredictedLabel}";
+        TextRenderer.DrawText(g, displayTitle, _listLblFont,
             new Rectangle(card.X + 10, card.Y + 3, card.Width - 108, 21), VisionTheme.TextBright,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
 
         string rightText = _recognizer.SampleCount == 0 && !known ? "Kayıtsız" : $"%{df.Confidence:F1}";
-        TextRenderer.DrawText(g, rightText, pctFont,
+        TextRenderer.DrawText(g, rightText, _listPctFont,
             new Rectangle(card.Right - 94, card.Y + 3, 86, 21), accent,
             TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
 
@@ -455,16 +620,14 @@ public partial class MainForm : Form
         g.DrawLine(reticlePen, cx, cy - 115, cx, cy - 70);
         g.DrawLine(reticlePen, cx, cy + 70, cx, cy + 115);
 
-        using Font titleFont = new("Consolas", 11.5F, FontStyle.Bold);
-        using Font subFont = new("Segoe UI", 9F, FontStyle.Regular);
         using SolidBrush titleBrush = new(VisionTheme.TextBright);
         using SolidBrush subBrush = new(VisionTheme.TextDim);
         using StringFormat fmt = new() { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
 
         int textY = cy + 110;
-        g.DrawString("KAMERA VEYA GÖRÜNTÜ BEKLENİYOR", titleFont, titleBrush,
+        g.DrawString("KAMERA VEYA GÖRÜNTÜ BEKLENİYOR", _reticleTitleFont, titleBrush,
             new RectangleF(20, textY, picGoruntu.Width - 40, 26), fmt);
-        g.DrawString("Alttaki kamera kontrol çubuğundan 'Kamera Başlat', 'Görüntü Seç' veya 'Demo Testi' kullanın", subFont, subBrush,
+        g.DrawString("Alttaki kamera kontrol çubuğundan 'Kamera Başlat', 'Görüntü Seç' veya 'Demo Testi' kullanın", _reticleSubFont, subBrush,
             new RectangleF(20, textY + 28, picGoruntu.Width - 40, 22), fmt);
     }
 
@@ -474,5 +637,10 @@ public partial class MainForm : Form
         _lastRawFrame?.Dispose();
         _detector?.Dispose();
         _camera.Dispose();
+        _tagFont.Dispose();
+        _listLblFont.Dispose();
+        _listPctFont.Dispose();
+        _reticleTitleFont.Dispose();
+        _reticleSubFont.Dispose();
     }
 }

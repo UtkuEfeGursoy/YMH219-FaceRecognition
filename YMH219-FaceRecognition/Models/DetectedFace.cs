@@ -3,10 +3,11 @@ using OpenCvSharp;
 namespace YMH219_FaceRecognition.Models;
 
 /// <summary>
-/// Algılanan tek bir yüz bölgesini, tahmin edilen etiketi ve güven skorunu temsil eder.
+/// Algılanan ve zamansal olarak takip edilen tek bir yüz bölgesini temsil eder.
 /// </summary>
 public class DetectedFace
 {
+    public int TrackId { get; set; }
     public Rect BoundingBox { get; set; }
     public string PredictedLabel { get; set; } = "Bilinmeyen";
     public double Confidence { get; set; }

@@ -136,6 +136,7 @@ partial class MainForm
         lstAlgilananYuzler.ItemHeight = 44;
         lstAlgilananYuzler.IntegralHeight = false;
         lstAlgilananYuzler.DrawItem += LstAlgilananYuzler_DrawItem;
+        lstAlgilananYuzler.SelectedIndexChanged += LstAlgilananYuzler_SelectedIndexChanged;
 
         lblEgitimBaslik.Location = new Point(16, 322);
         lblEgitimBaslik.Size = new Size(333, 20);
@@ -250,7 +251,7 @@ partial class MainForm
         lblStageStatus.Text = "Yerel LBPH Aktif";
 
         // Timer
-        cameraTimer.Interval = 40;
+        cameraTimer.Interval = 33;
         cameraTimer.Tick += CameraTimer_Tick;
 
         // MainForm

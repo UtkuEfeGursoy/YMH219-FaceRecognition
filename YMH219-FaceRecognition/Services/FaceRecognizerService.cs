@@ -1,3 +1,4 @@
+#nullable enable
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -8,15 +9,17 @@ namespace YMH219_FaceRecognition.Services;
 
 /// <summary>
 /// Yerel gönüllü örnek klasörleri (Dataset/<Etiket>/*.png) üzerinde
-/// 8x8 uzamsal LBP/histogram tabanlı yüz tanıma ve güven skoru hesaplama servisi.
+/// normalize görünüm şablonu (Pearson r) + 8x8 uzamsal LBP histogramı (Ki-kare benzerliği) ile
+/// yüz tanıma, katı yabancı reddi ("Tanınmayan Kişi") ve veri seti sıfırlama servisi.
 /// </summary>
 public class FaceRecognizerService
 {
     private const int FaceSize = 128;
-    private const int GridSize = 4;
+    private const int TemplateSize = 32;
+    private const int GridSize = 8;
     private const int Bins = 16;
 
-    private readonly List<(string Label, float[] Descriptor)> _samples = new();
+    private readonly List<(string Label, float[] Template, float[] LbpHist)> _samples = new();
     public string DatasetRoot { get; }
 
     public int SampleCount => _samples.Count;
@@ -55,12 +58,25 @@ public class FaceRecognizerService
                 using Mat img = Cv2.ImRead(file, ImreadModes.Color);
                 if (img.Empty()) continue;
 
-                float[] desc = ComputeFaceDescriptor(img);
-                _samples.Add((label, desc));
+                var (template, lbpHist) = ComputeFeatures(img);
+                _samples.Add((label, template, lbpHist));
             }
         }
 
         return _samples.Count;
+    }
+
+    public void ResetDataset()
+    {
+        _samples.Clear();
+        if (Directory.Exists(DatasetRoot))
+        {
+            foreach (string dir in Directory.GetDirectories(DatasetRoot))
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+        }
+        Directory.CreateDirectory(DatasetRoot);
     }
 
     public string AddSample(Mat bgrFaceCrop, string label)
@@ -85,8 +101,8 @@ public class FaceRecognizerService
         string filePath = Path.Combine(labelDir, $"sample_{DateTime.Now:yyyyMMdd_HHmmss_fff}.png");
         Cv2.ImWrite(filePath, resized);
 
-        float[] desc = ComputeFaceDescriptor(resized);
-        _samples.Add((safeLabel, desc));
+        var (template, lbpHist) = ComputeFeatures(resized);
+        _samples.Add((safeLabel, template, lbpHist));
         return filePath;
     }
 
@@ -94,48 +110,52 @@ public class FaceRecognizerService
     {
         if (_samples.Count == 0 || bgrFaceCrop.Empty())
         {
-            return ("Eğitilmedi", 0.0);
+            return ("Tanınmayan Kişi", 0.0);
         }
 
-        float[] query = ComputeFaceDescriptor(bgrFaceCrop);
+        var (qTemplate, qLbp) = ComputeFeatures(bgrFaceCrop);
 
-        var labelScores = new Dictionary<string, List<double>>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (label, desc) in _samples)
+        string bestLabel = "Tanınmayan Kişi";
+        double bestCombined = -1.0;
+        double bestTemplateR = -1.0;
+
+        foreach (var group in _samples.GroupBy(s => s.Label, StringComparer.OrdinalIgnoreCase))
         {
-            double sim = CosineSimilarity(query, desc);
-            if (!labelScores.TryGetValue(label, out var list))
+            double maxTemplate = double.MinValue;
+            double maxLbpSim = double.MinValue;
+            double maxCombined = double.MinValue;
+
+            foreach (var sample in group)
             {
-                list = new List<double>();
-                labelScores[label] = list;
+                double r = DotProduct(qTemplate, sample.Template);
+                double lbpSim = ChiSquareSimilarity(qLbp, sample.LbpHist);
+                double combined = (0.60 * Math.Max(0.0, r)) + (0.40 * lbpSim);
+                if (combined > maxCombined)
+                {
+                    maxCombined = combined;
+                    maxTemplate = r;
+                    maxLbpSim = lbpSim;
+                }
             }
-            list.Add(sim);
-        }
 
-        string bestLabel = "Bilinmeyen";
-        double bestScore = -1.0;
-
-        foreach (var kvp in labelScores)
-        {
-            double maxSim = kvp.Value.Max();
-            double avgTop = kvp.Value.OrderByDescending(x => x).Take(2).Average();
-            double combined = (0.7 * maxSim) + (0.3 * avgTop);
-            if (combined > bestScore)
+            if (maxCombined > bestCombined)
             {
-                bestScore = combined;
-                bestLabel = kvp.Key;
+                bestCombined = maxCombined;
+                bestTemplateR = maxTemplate;
+                bestLabel = group.Key;
             }
         }
 
-        double confidence = Math.Clamp(bestScore * 100.0, 0.0, 99.9);
-        if (confidence < 62.0)
+        double confidence = Math.Clamp(bestCombined * 100.0, 0.0, 99.9);
+        if (bestTemplateR < 0.62 || confidence < 74.0)
         {
-            return ("Bilinmeyen", confidence);
+            return ("Tanınmayan Kişi", confidence);
         }
 
         return (bestLabel, confidence);
     }
 
-    private static float[] ComputeFaceDescriptor(Mat bgrFace)
+    private static (float[] Template, float[] LbpHist) ComputeFeatures(Mat bgrFace)
     {
         using Mat gray = new();
         if (bgrFace.Channels() == 3)
@@ -143,11 +163,43 @@ public class FaceRecognizerService
         else
             bgrFace.CopyTo(gray);
 
+        // Yüz çevresindeki saç/arka plan etkisini azaltmak için %10 iç kırpma
+        int padX = Math.Max(1, (int)(gray.Width * 0.10));
+        int padY = Math.Max(1, (int)(gray.Height * 0.10));
+        Rect inner = gray.Width > 20 && gray.Height > 20
+            ? new Rect(padX, padY, gray.Width - 2 * padX, gray.Height - 2 * padY)
+            : new Rect(0, 0, gray.Width, gray.Height);
+        using Mat cropped = new(gray, inner);
+
         using Mat normalized = new();
-        Cv2.Resize(gray, normalized, new OpenCvSharp.Size(FaceSize, FaceSize));
+        Cv2.Resize(cropped, normalized, new OpenCvSharp.Size(FaceSize, FaceSize));
         Cv2.EqualizeHist(normalized, normalized);
 
-        // 3x3 Local Binary Pattern kodu + 4x4 uzamsal histogram (LBPH yaklaşımı)
+        // 1) Z-normalize edilmiş 32x32 görünüm şablonu (Pearson r için birim vektör)
+        using Mat small = new();
+        Cv2.Resize(normalized, small, new OpenCvSharp.Size(TemplateSize, TemplateSize));
+        float[] template = new float[TemplateSize * TemplateSize];
+        double sum = 0;
+        for (int y = 0; y < TemplateSize; y++)
+        {
+            for (int x = 0; x < TemplateSize; x++)
+            {
+                float v = small.At<byte>(y, x);
+                template[y * TemplateSize + x] = v;
+                sum += v;
+            }
+        }
+        float mean = (float)(sum / template.Length);
+        double normSq = 0;
+        for (int i = 0; i < template.Length; i++)
+        {
+            template[i] -= mean;
+            normSq += template[i] * template[i];
+        }
+        float invNorm = normSq > 1e-6 ? (float)(1.0 / Math.Sqrt(normSq)) : 0f;
+        for (int i = 0; i < template.Length; i++) template[i] *= invNorm;
+
+        // 2) 3x3 LBP kodu + 8x8 uzamsal histogram
         byte[,] lbp = new byte[FaceSize, FaceSize];
         for (int y = 1; y < FaceSize - 1; y++)
         {
@@ -167,7 +219,7 @@ public class FaceRecognizerService
             }
         }
 
-        float[] descriptor = new float[GridSize * GridSize * Bins];
+        float[] lbpHist = new float[GridSize * GridSize * Bins];
         int cellSize = FaceSize / GridSize;
         int offset = 0;
 
@@ -184,38 +236,43 @@ public class FaceRecognizerService
                     for (int x = startX; x < startX + cellSize; x++)
                     {
                         int bin = lbp[y, x] * Bins / 256;
-                        descriptor[offset + bin] += 1f;
+                        lbpHist[offset + bin] += 1f;
                         cellSum += 1f;
                     }
                 }
 
                 if (cellSum > 0)
                 {
-                    for (int b = 0; b < Bins; b++)
-                    {
-                        descriptor[offset + b] /= cellSum;
-                    }
+                    for (int b = 0; b < Bins; b++) lbpHist[offset + b] /= cellSum;
                 }
-
                 offset += Bins;
             }
         }
 
-        return descriptor;
+        return (template, lbpHist);
     }
 
-    private static double CosineSimilarity(float[] a, float[] b)
+    private static double DotProduct(float[] a, float[] b)
     {
-        double dot = 0, normA = 0, normB = 0;
+        double dot = 0;
+        for (int i = 0; i < a.Length; i++) dot += a[i] * b[i];
+        return dot;
+    }
+
+    private static double ChiSquareSimilarity(float[] a, float[] b)
+    {
+        double chiSq = 0;
         for (int i = 0; i < a.Length; i++)
         {
-            dot += a[i] * b[i];
-            normA += a[i] * a[i];
-            normB += b[i] * b[i];
+            double s = a[i] + b[i];
+            if (s > 1e-7)
+            {
+                double diff = a[i] - b[i];
+                chiSq += (diff * diff) / s;
+            }
         }
-
-        double denom = Math.Sqrt(normA) * Math.Sqrt(normB);
-        return denom > 1e-9 ? dot / denom : 0.0;
+        double normChi = chiSq / (GridSize * GridSize);
+        return Math.Exp(-1.2 * normChi);
     }
 
     private static string SanitizeLabel(string label)

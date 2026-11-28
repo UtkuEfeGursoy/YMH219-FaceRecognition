@@ -26,7 +26,7 @@ partial class MainForm
     private Label lblKisiEtiketi = null!;
     private VisionTextInput txtEtiket = null!;
     private VisionButton btnOrnekEkle = null!;
-    private VisionButton btnVeriSetiYenile = null!;
+    private VisionButton btnVerileriSifirla = null!;
     private Label lblSiniflarBaslik = null!;
     private ListBox lstSiniflar = null!;
 
@@ -56,7 +56,7 @@ partial class MainForm
         lblKisiEtiketi = new Label();
         txtEtiket = new VisionTextInput();
         btnOrnekEkle = new VisionButton();
-        btnVeriSetiYenile = new VisionButton();
+        btnVerileriSifirla = new VisionButton();
         lblSiniflarBaslik = new Label();
         lstSiniflar = new ListBox();
 
@@ -87,7 +87,7 @@ partial class MainForm
         {
             lblBrand, lblModelBadge, tileAlgilanan, tileSiniflar,
             lblAlgilananBaslik, lstAlgilananYuzler,
-            lblEgitimBaslik, lblKisiEtiketi, txtEtiket, btnOrnekEkle, btnVeriSetiYenile,
+            lblEgitimBaslik, lblKisiEtiketi, txtEtiket, btnOrnekEkle, btnVerileriSifirla,
             lblSiniflarBaslik, lstSiniflar
         });
         pnlInspector.Resize += (_, _) =>
@@ -160,12 +160,12 @@ partial class MainForm
         btnOrnekEkle.Text = "Örnek Ekle";
         btnOrnekEkle.Click += BtnOrnekEkle_Click;
 
-        btnVeriSetiYenile.Variant = VisionBtnVariant.Secondary;
-        btnVeriSetiYenile.Glyph = VisionBtnGlyph.Refresh;
-        btnVeriSetiYenile.Location = new Point(187, 392);
-        btnVeriSetiYenile.Size = new Size(162, 36);
-        btnVeriSetiYenile.Text = "Veri Setini Yenile";
-        btnVeriSetiYenile.Click += BtnVeriSetiYenile_Click;
+        btnVerileriSifirla.Variant = VisionBtnVariant.Rose;
+        btnVerileriSifirla.Glyph = VisionBtnGlyph.Refresh;
+        btnVerileriSifirla.Location = new Point(187, 392);
+        btnVerileriSifirla.Size = new Size(162, 36);
+        btnVerileriSifirla.Text = "Verileri Sıfırla";
+        btnVerileriSifirla.Click += BtnVerileriSifirla_Click;
 
         lblSiniflarBaslik.Location = new Point(16, 442);
         lblSiniflarBaslik.Size = new Size(333, 20);

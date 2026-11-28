@@ -14,70 +14,74 @@ partial class MainForm
         base.Dispose(disposing);
     }
 
-    private Panel pnlHeader = null!;
-    private Label lblBaslik = null!;
-    private Label lblEtikNot = null!;
-    private AppleStatusBadge badgeDurum = null!;
-    private Panel pnlHeaderBorder = null!;
-
+    private StudioHeaderBar headerBar = null!;
+    private StudioFooterBar footerBar = null!;
+    private Panel pnlWorkspace = null!;
     private SplitContainer splitAna = null!;
-    private AppleCardPanel cardGoruntu = null!;
+
+    // Left Viewport Card
+    private StudioCard cardGoruntu = null!;
     private PictureBox picGoruntu = null!;
     private Panel pnlGoruntuButonlar = null!;
-    private AppleButton btnKameraBaslat = null!;
-    private AppleButton btnKameraDurdur = null!;
-    private AppleButton btnGoruntuSec = null!;
-    private AppleButton btnYuzuKaydet = null!;
+    private StudioButton btnKameraBaslat = null!;
+    private StudioButton btnKameraDurdur = null!;
+    private StudioButton btnGoruntuSec = null!;
+    private StudioButton btnDemoTest = null!;
+    private StudioButton btnYuzuKaydet = null!;
 
-    private AppleCardPanel cardInspector = null!;
+    // Right Inspector Column
+    private Panel pnlInspectorCol = null!;
+    private Panel pnlStats = null!;
+    private StudioStatTile tileAlgilanan = null!;
+    private StudioStatTile tileSiniflar = null!;
+    private StudioCard cardInspector = null!;
     private Label lblAlgilananBaslik = null!;
     private ListBox lstAlgilananYuzler = null!;
     private Label lblEgitimBaslik = null!;
     private Label lblKisiEtiketi = null!;
-    private TextBox txtEtiket = null!;
-    private AppleButton btnOrnekEkle = null!;
-    private AppleButton btnVeriSetiYenile = null!;
+    private StudioTextBox txtEtiket = null!;
+    private StudioButton btnOrnekEkle = null!;
+    private StudioButton btnVeriSetiYenile = null!;
     private Label lblSiniflarBaslik = null!;
     private ListBox lstSiniflar = null!;
 
     private System.Windows.Forms.Timer cameraTimer = null!;
-    private StatusStrip statusStrip1 = null!;
-    private ToolStripStatusLabel lblDurum = null!;
 
     private void InitializeComponent()
     {
         components = new System.ComponentModel.Container();
-        pnlHeader = new Panel();
-        lblBaslik = new Label();
-        lblEtikNot = new Label();
-        badgeDurum = new AppleStatusBadge();
-        pnlHeaderBorder = new Panel();
-
+        headerBar = new StudioHeaderBar();
+        footerBar = new StudioFooterBar();
+        pnlWorkspace = new Panel();
         splitAna = new SplitContainer();
-        cardGoruntu = new AppleCardPanel();
+
+        cardGoruntu = new StudioCard();
         picGoruntu = new PictureBox();
         pnlGoruntuButonlar = new Panel();
-        btnKameraBaslat = new AppleButton();
-        btnKameraDurdur = new AppleButton();
-        btnGoruntuSec = new AppleButton();
-        btnYuzuKaydet = new AppleButton();
+        btnKameraBaslat = new StudioButton();
+        btnKameraDurdur = new StudioButton();
+        btnGoruntuSec = new StudioButton();
+        btnDemoTest = new StudioButton();
+        btnYuzuKaydet = new StudioButton();
 
-        cardInspector = new AppleCardPanel();
+        pnlInspectorCol = new Panel();
+        pnlStats = new Panel();
+        tileAlgilanan = new StudioStatTile();
+        tileSiniflar = new StudioStatTile();
+        cardInspector = new StudioCard();
         lblAlgilananBaslik = new Label();
         lstAlgilananYuzler = new ListBox();
         lblEgitimBaslik = new Label();
         lblKisiEtiketi = new Label();
-        txtEtiket = new TextBox();
-        btnOrnekEkle = new AppleButton();
-        btnVeriSetiYenile = new AppleButton();
+        txtEtiket = new StudioTextBox();
+        btnOrnekEkle = new StudioButton();
+        btnVeriSetiYenile = new StudioButton();
         lblSiniflarBaslik = new Label();
         lstSiniflar = new ListBox();
 
         cameraTimer = new System.Windows.Forms.Timer(components);
-        statusStrip1 = new StatusStrip();
-        lblDurum = new ToolStripStatusLabel();
 
-        pnlHeader.SuspendLayout();
+        pnlWorkspace.SuspendLayout();
         ((System.ComponentModel.ISupportInitialize)splitAna).BeginInit();
         splitAna.Panel1.SuspendLayout();
         splitAna.Panel2.SuspendLayout();
@@ -85,208 +89,221 @@ partial class MainForm
         cardGoruntu.SuspendLayout();
         ((System.ComponentModel.ISupportInitialize)picGoruntu).BeginInit();
         pnlGoruntuButonlar.SuspendLayout();
+        pnlInspectorCol.SuspendLayout();
+        pnlStats.SuspendLayout();
         cardInspector.SuspendLayout();
-        statusStrip1.SuspendLayout();
         SuspendLayout();
 
-        // Header
-        pnlHeader.Dock = DockStyle.Top;
-        pnlHeader.BackColor = AppleTheme.WindowBackground;
-        pnlHeader.Size = new Size(1060, 74);
-        pnlHeader.Padding = new Padding(16, 12, 16, 8);
-        pnlHeader.Controls.Add(badgeDurum);
-        pnlHeader.Controls.Add(lblBaslik);
-        pnlHeader.Controls.Add(lblEtikNot);
+        // Hero Header
+        headerBar.IconKind = StudioIconKind.Vision;
+        headerBar.IconAccent = StudioTheme.RoyalBlue;
+        headerBar.Title = "OpenCV Vision Studio";
+        headerBar.Subtitle = "Ders Kapsamı: Yerel Haar Cascade Yüz Algılama ve Gönüllü Örneklerle LBPH Tanıma";
+        headerBar.BadgeText = "Model Hazır";
 
-        lblBaslik.Location = new Point(16, 12);
-        lblBaslik.Size = new Size(460, 28);
-        lblBaslik.Font = AppleTheme.FontTitle;
-        lblBaslik.ForeColor = AppleTheme.TextPrimary;
-        lblBaslik.Text = "OpenCV Yüz Algılama ve Tanıma";
+        // Workspace
+        pnlWorkspace.Dock = DockStyle.Fill;
+        pnlWorkspace.BackColor = StudioTheme.AppCanvas;
+        pnlWorkspace.Padding = new Padding(18, 14, 18, 14);
+        pnlWorkspace.Controls.Add(splitAna);
 
-        badgeDurum.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-        badgeDurum.Location = new Point(774, 12);
-        badgeDurum.Size = new Size(270, 28);
-        badgeDurum.Text = "Görüntü Bekleniyor";
-
-        lblEtikNot.Location = new Point(16, 44);
-        lblEtikNot.Size = new Size(1028, 20);
-        lblEtikNot.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-        lblEtikNot.Font = AppleTheme.FontCaption;
-        lblEtikNot.ForeColor = AppleTheme.TextSecondary;
-        lblEtikNot.Text = "Ders Kapsamı: Yalnızca yerel ve gönüllü örnek sınıflarla çalışır; izinsiz kimlik takibi veya gizli görüntü toplama yapmaz.";
-
-        pnlHeaderBorder.Dock = DockStyle.Top;
-        pnlHeaderBorder.Height = 1;
-        pnlHeaderBorder.BackColor = AppleTheme.HairlineBorder;
-
-        // SplitContainer
         splitAna.Dock = DockStyle.Fill;
-        splitAna.Location = new Point(0, 75);
-        splitAna.Size = new Size(1060, 580);
+        splitAna.BackColor = StudioTheme.AppCanvas;
         splitAna.SplitterDistance = 700;
         splitAna.SplitterWidth = 14;
-        splitAna.BackColor = AppleTheme.WindowBackground;
-        splitAna.Panel1.BackColor = AppleTheme.WindowBackground;
-        splitAna.Panel1.Padding = new Padding(16, 14, 0, 14);
-        splitAna.Panel2.BackColor = AppleTheme.WindowBackground;
-        splitAna.Panel2.Padding = new Padding(0, 14, 16, 14);
+        splitAna.Panel1.BackColor = StudioTheme.AppCanvas;
+        splitAna.Panel2.BackColor = StudioTheme.AppCanvas;
         splitAna.Panel1.Controls.Add(cardGoruntu);
-        splitAna.Panel2.Controls.Add(cardInspector);
+        splitAna.Panel2.Controls.Add(pnlInspectorCol);
 
-        // Left Viewport Card (Photo Booth style)
+        // Left Viewport Card
         cardGoruntu.Dock = DockStyle.Fill;
         cardGoruntu.Padding = new Padding(14);
         cardGoruntu.Controls.Add(picGoruntu);
         cardGoruntu.Controls.Add(pnlGoruntuButonlar);
 
         picGoruntu.Dock = DockStyle.Fill;
-        picGoruntu.BackColor = Color.FromArgb(28, 28, 30);
+        picGoruntu.BackColor = Color.FromArgb(15, 23, 42);
         picGoruntu.SizeMode = PictureBoxSizeMode.Zoom;
         picGoruntu.Paint += PicGoruntu_Paint;
 
         pnlGoruntuButonlar.Dock = DockStyle.Bottom;
-        pnlGoruntuButonlar.BackColor = AppleTheme.CardBackground;
+        pnlGoruntuButonlar.BackColor = StudioTheme.CardSurface;
         pnlGoruntuButonlar.Height = 52;
         pnlGoruntuButonlar.Padding = new Padding(0, 12, 0, 0);
         pnlGoruntuButonlar.Controls.AddRange(new Control[]
         {
-            btnKameraBaslat, btnKameraDurdur, btnGoruntuSec, btnYuzuKaydet
+            btnKameraBaslat, btnKameraDurdur, btnGoruntuSec, btnDemoTest, btnYuzuKaydet
         });
 
-        btnKameraBaslat.Variant = AppleButtonVariant.Success;
+        btnKameraBaslat.Variant = StudioButtonVariant.Success;
+        btnKameraBaslat.Glyph = StudioGlyph.Camera;
         btnKameraBaslat.Location = new Point(0, 12);
-        btnKameraBaslat.Size = new Size(146, 36);
+        btnKameraBaslat.Size = new Size(140, 38);
         btnKameraBaslat.Text = "Kamera Başlat";
         btnKameraBaslat.Click += BtnKameraBaslat_Click;
 
-        btnKameraDurdur.Variant = AppleButtonVariant.Destructive;
-        btnKameraDurdur.Location = new Point(154, 12);
-        btnKameraDurdur.Size = new Size(140, 36);
+        btnKameraDurdur.Variant = StudioButtonVariant.Destructive;
+        btnKameraDurdur.Glyph = StudioGlyph.Stop;
+        btnKameraDurdur.Location = new Point(148, 12);
+        btnKameraDurdur.Size = new Size(102, 38);
         btnKameraDurdur.Enabled = false;
-        btnKameraDurdur.Text = "Kamera Durdur";
+        btnKameraDurdur.Text = "Durdur";
         btnKameraDurdur.Click += BtnKameraDurdur_Click;
 
-        btnGoruntuSec.Variant = AppleButtonVariant.Primary;
-        btnGoruntuSec.Location = new Point(302, 12);
-        btnGoruntuSec.Size = new Size(140, 36);
+        btnGoruntuSec.Variant = StudioButtonVariant.Primary;
+        btnGoruntuSec.Glyph = StudioGlyph.Folder;
+        btnGoruntuSec.Location = new Point(258, 12);
+        btnGoruntuSec.Size = new Size(126, 38);
         btnGoruntuSec.Text = "Görüntü Seç";
         btnGoruntuSec.Click += BtnGoruntuSec_Click;
 
-        btnYuzuKaydet.Variant = AppleButtonVariant.Secondary;
-        btnYuzuKaydet.Location = new Point(450, 12);
-        btnYuzuKaydet.Size = new Size(176, 36);
-        btnYuzuKaydet.Text = "Algılanan Yüzü Kaydet";
+        btnDemoTest.Variant = StudioButtonVariant.Secondary;
+        btnDemoTest.Glyph = StudioGlyph.Sparkles;
+        btnDemoTest.Location = new Point(392, 12);
+        btnDemoTest.Size = new Size(126, 38);
+        btnDemoTest.Text = "Demo Testi";
+        btnDemoTest.Click += BtnDemoTest_Click;
+
+        btnYuzuKaydet.Variant = StudioButtonVariant.Ghost;
+        btnYuzuKaydet.Glyph = StudioGlyph.Save;
+        btnYuzuKaydet.Location = new Point(526, 12);
+        btnYuzuKaydet.Size = new Size(134, 38);
+        btnYuzuKaydet.Text = "Yüzü Kaydet";
         btnYuzuKaydet.Click += BtnYuzuKaydet_Click;
 
-        // Right Inspector Card
+        // Right Inspector Column
+        pnlInspectorCol.Dock = DockStyle.Fill;
+        pnlInspectorCol.BackColor = StudioTheme.AppCanvas;
+        pnlInspectorCol.Controls.Add(cardInspector);
+        pnlInspectorCol.Controls.Add(pnlStats);
+
+        pnlStats.Dock = DockStyle.Top;
+        pnlStats.BackColor = StudioTheme.AppCanvas;
+        pnlStats.Height = 78;
+        pnlStats.Padding = new Padding(0, 0, 0, 10);
+        pnlStats.Controls.AddRange(new Control[] { tileAlgilanan, tileSiniflar });
+        pnlStats.Resize += (_, _) =>
+        {
+            int w = pnlStats.ClientSize.Width;
+            int half = (w - 10) / 2;
+            tileAlgilanan.Width = half;
+            tileSiniflar.Left = half + 10;
+            tileSiniflar.Width = w - tileSiniflar.Left;
+        };
+
+        tileAlgilanan.Location = new Point(0, 0);
+        tileAlgilanan.Size = new Size(175, 68);
+        tileAlgilanan.AccentColor = StudioTheme.RoyalBlue;
+        tileAlgilanan.Caption = "Algılanan Yüz";
+        tileAlgilanan.ValueText = "0";
+
+        tileSiniflar.Location = new Point(185, 0);
+        tileSiniflar.Size = new Size(175, 68);
+        tileSiniflar.AccentColor = StudioTheme.Emerald;
+        tileSiniflar.Caption = "Kayıtlı Sınıf";
+        tileSiniflar.ValueText = "0";
+
         cardInspector.Dock = DockStyle.Fill;
         cardInspector.Padding = new Padding(16);
-        cardInspector.Resize += (_, _) =>
-        {
-            int innerW = Math.Max(200, cardInspector.ClientSize.Width - 32);
-            lstAlgilananYuzler.Width = innerW;
-            lstSiniflar.Width = innerW;
-            txtEtiket.Width = Math.Max(100, innerW - 96);
-            int halfW = (innerW - 10) / 2;
-            btnOrnekEkle.Width = halfW;
-            btnVeriSetiYenile.Left = 16 + halfW + 10;
-            btnVeriSetiYenile.Width = halfW;
-        };
         cardInspector.Controls.AddRange(new Control[]
         {
             lblAlgilananBaslik, lstAlgilananYuzler, lblEgitimBaslik, lblKisiEtiketi,
             txtEtiket, btnOrnekEkle, btnVeriSetiYenile, lblSiniflarBaslik, lstSiniflar
         });
+        cardInspector.Resize += (_, _) =>
+        {
+            int innerW = Math.Max(220, cardInspector.ClientSize.Width - 32);
+            lstAlgilananYuzler.Width = innerW;
+            lstSiniflar.Width = innerW;
+            txtEtiket.Left = 108;
+            txtEtiket.Width = Math.Max(110, 16 + innerW - txtEtiket.Left);
+            int halfW = (innerW - 10) / 2;
+            btnOrnekEkle.Width = halfW;
+            btnVeriSetiYenile.Left = 16 + halfW + 10;
+            btnVeriSetiYenile.Width = innerW - halfW - 10;
+            lstSiniflar.Height = Math.Max(80, cardInspector.ClientSize.Height - lstSiniflar.Top - 16);
+        };
 
         lblAlgilananBaslik.Location = new Point(16, 14);
-        lblAlgilananBaslik.Size = new Size(300, 24);
-        lblAlgilananBaslik.Font = AppleTheme.FontSection;
-        lblAlgilananBaslik.ForeColor = AppleTheme.TextPrimary;
+        lblAlgilananBaslik.Size = new Size(320, 24);
+        lblAlgilananBaslik.Font = new Font("Segoe UI", 10F, FontStyle.Bold);
+        lblAlgilananBaslik.ForeColor = StudioTheme.TextPrimary;
         lblAlgilananBaslik.Text = "Algılanan Yüzler ve Güven Skoru";
 
-        lstAlgilananYuzler.Location = new Point(16, 44);
-        lstAlgilananYuzler.Size = new Size(310, 125);
-        lstAlgilananYuzler.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-        lstAlgilananYuzler.BorderStyle = BorderStyle.FixedSingle;
-        lstAlgilananYuzler.BackColor = AppleTheme.WindowBackground;
-        lstAlgilananYuzler.ForeColor = AppleTheme.TextPrimary;
-        lstAlgilananYuzler.Font = AppleTheme.FontBody;
+        lstAlgilananYuzler.Location = new Point(16, 42);
+        lstAlgilananYuzler.Size = new Size(340, 126);
+        lstAlgilananYuzler.BorderStyle = BorderStyle.None;
+        lstAlgilananYuzler.BackColor = StudioTheme.CardSurface;
+        lstAlgilananYuzler.DrawMode = DrawMode.OwnerDrawFixed;
+        lstAlgilananYuzler.ItemHeight = 44;
         lstAlgilananYuzler.IntegralHeight = false;
+        lstAlgilananYuzler.DrawItem += LstAlgilananYuzler_DrawItem;
 
-        lblEgitimBaslik.Location = new Point(16, 184);
-        lblEgitimBaslik.Size = new Size(300, 24);
-        lblEgitimBaslik.Font = AppleTheme.FontSection;
-        lblEgitimBaslik.ForeColor = AppleTheme.TextPrimary;
+        lblEgitimBaslik.Location = new Point(16, 180);
+        lblEgitimBaslik.Size = new Size(320, 24);
+        lblEgitimBaslik.Font = new Font("Segoe UI", 10F, FontStyle.Bold);
+        lblEgitimBaslik.ForeColor = StudioTheme.TextPrimary;
         lblEgitimBaslik.Text = "Yerel Örnek Ekle (Eğitim)";
 
-        lblKisiEtiketi.Location = new Point(16, 214);
-        lblKisiEtiketi.Size = new Size(92, 24);
-        lblKisiEtiketi.Font = AppleTheme.FontBody;
-        lblKisiEtiketi.ForeColor = AppleTheme.TextSecondary;
-        lblKisiEtiketi.Text = "Kişi Etiketi:";
+        lblKisiEtiketi.Location = new Point(16, 218);
+        lblKisiEtiketi.Size = new Size(88, 22);
+        lblKisiEtiketi.Font = new Font("Segoe UI", 9.5F, FontStyle.Bold);
+        lblKisiEtiketi.ForeColor = StudioTheme.TextSecondary;
+        lblKisiEtiketi.Text = "Kişi Etiketi";
 
-        txtEtiket.Location = new Point(112, 211);
-        txtEtiket.Size = new Size(214, 26);
-        txtEtiket.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-        txtEtiket.Font = AppleTheme.FontBody;
+        txtEtiket.Location = new Point(108, 210);
+        txtEtiket.Size = new Size(248, 38);
         txtEtiket.PlaceholderText = "Örn: Utku veya Gonullu1";
 
-        btnOrnekEkle.Variant = AppleButtonVariant.Primary;
-        btnOrnekEkle.Location = new Point(16, 248);
-        btnOrnekEkle.Size = new Size(150, 36);
-        btnOrnekEkle.Text = "Örnek Ekle (Eğit)";
+        btnOrnekEkle.Variant = StudioButtonVariant.Primary;
+        btnOrnekEkle.Glyph = StudioGlyph.Plus;
+        btnOrnekEkle.Location = new Point(16, 258);
+        btnOrnekEkle.Size = new Size(165, 38);
+        btnOrnekEkle.Text = "Örnek Ekle";
         btnOrnekEkle.Click += BtnOrnekEkle_Click;
 
-        btnVeriSetiYenile.Variant = AppleButtonVariant.Secondary;
-        btnVeriSetiYenile.Location = new Point(176, 248);
-        btnVeriSetiYenile.Size = new Size(150, 36);
+        btnVeriSetiYenile.Variant = StudioButtonVariant.Secondary;
+        btnVeriSetiYenile.Glyph = StudioGlyph.Refresh;
+        btnVeriSetiYenile.Location = new Point(191, 258);
+        btnVeriSetiYenile.Size = new Size(165, 38);
         btnVeriSetiYenile.Text = "Veri Setini Yenile";
         btnVeriSetiYenile.Click += BtnVeriSetiYenile_Click;
 
-        lblSiniflarBaslik.Location = new Point(16, 300);
-        lblSiniflarBaslik.Size = new Size(300, 24);
-        lblSiniflarBaslik.Font = AppleTheme.FontSection;
-        lblSiniflarBaslik.ForeColor = AppleTheme.TextPrimary;
+        lblSiniflarBaslik.Location = new Point(16, 310);
+        lblSiniflarBaslik.Size = new Size(320, 24);
+        lblSiniflarBaslik.Font = new Font("Segoe UI", 10F, FontStyle.Bold);
+        lblSiniflarBaslik.ForeColor = StudioTheme.TextPrimary;
         lblSiniflarBaslik.Text = "Kayıtlı Yerel Sınıflar (Dataset)";
 
-        lstSiniflar.Location = new Point(16, 330);
-        lstSiniflar.Size = new Size(310, 206);
-        lstSiniflar.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+        lstSiniflar.Location = new Point(16, 338);
+        lstSiniflar.Size = new Size(340, 148);
         lstSiniflar.BorderStyle = BorderStyle.FixedSingle;
-        lstSiniflar.BackColor = AppleTheme.WindowBackground;
-        lstSiniflar.ForeColor = AppleTheme.TextPrimary;
-        lstSiniflar.Font = AppleTheme.FontBody;
+        lstSiniflar.BackColor = StudioTheme.InputSurface;
+        lstSiniflar.ForeColor = StudioTheme.TextPrimary;
+        lstSiniflar.Font = new Font("Segoe UI", 9.5F);
         lstSiniflar.IntegralHeight = false;
 
-        // Camera Timer (~25 FPS)
+        // Timer
         cameraTimer.Interval = 40;
         cameraTimer.Tick += CameraTimer_Tick;
 
-        // StatusStrip
-        statusStrip1.BackColor = AppleTheme.WindowBackground;
-        statusStrip1.ForeColor = AppleTheme.TextSecondary;
-        statusStrip1.Items.Add(lblDurum);
-        lblDurum.Spring = true;
-        lblDurum.TextAlign = ContentAlignment.MiddleLeft;
-        lblDurum.Text = "Hazır — Kamera başlatabilir veya görüntü dosyası seçebilirsiniz.";
-
+        // MainForm
         AutoScaleDimensions = new SizeF(7F, 15F);
         AutoScaleMode = AutoScaleMode.Font;
-        BackColor = AppleTheme.WindowBackground;
-        ClientSize = new Size(1060, 680);
-        MinimumSize = new Size(940, 560);
-        Controls.Add(splitAna);
-        Controls.Add(pnlHeaderBorder);
-        Controls.Add(pnlHeader);
-        Controls.Add(statusStrip1);
+        BackColor = StudioTheme.AppCanvas;
+        ClientSize = new Size(1140, 710);
+        MinimumSize = new Size(980, 600);
+        Controls.Add(pnlWorkspace);
+        Controls.Add(footerBar);
+        Controls.Add(headerBar);
         Name = "MainForm";
         StartPosition = FormStartPosition.CenterScreen;
-        Text = "YMH 219 — OpenCV Yüz Algılama ve Tanıma (Apple Inspector Mimarisi)";
+        Text = "YMH 219 — OpenCV Vision Studio";
         Load += MainForm_Load;
         FormClosing += MainForm_FormClosing;
 
-        pnlHeader.ResumeLayout(false);
+        pnlWorkspace.ResumeLayout(false);
         splitAna.Panel1.ResumeLayout(false);
         splitAna.Panel2.ResumeLayout(false);
         ((System.ComponentModel.ISupportInitialize)splitAna).EndInit();
@@ -294,11 +311,9 @@ partial class MainForm
         cardGoruntu.ResumeLayout(false);
         ((System.ComponentModel.ISupportInitialize)picGoruntu).EndInit();
         pnlGoruntuButonlar.ResumeLayout(false);
+        pnlInspectorCol.ResumeLayout(false);
+        pnlStats.ResumeLayout(false);
         cardInspector.ResumeLayout(false);
-        cardInspector.PerformLayout();
-        statusStrip1.ResumeLayout(false);
-        statusStrip1.PerformLayout();
         ResumeLayout(false);
-        PerformLayout();
     }
 }

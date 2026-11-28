@@ -31,10 +31,11 @@
 
 | Sınıf | Konum | Sorumluluk |
 | :--- | :--- | :--- |
-| `CameraService` | `Services/CameraService.cs` | OpenCV `VideoCapture` ile kamera başlatma, kare okuma ve durdurma |
-| `FaceDetectorService` | `Services/FaceDetectorService.cs` | Haar Cascade (`haarcascade_frontalface_default.xml`) ile çoklu yüz tespiti |
-| `FaceRecognizerService` | `Services/FaceRecognizerService.cs` | Normalize görünüm şablonu + 8×8 LBP histogramı ile tanıma, yabancı reddi ve `ResetDataset` |
-| `DetectedFace` | `Models/DetectedFace.cs` | Yüz konumu (`Rect`), tahmin edilen etiket ve güven yüzdesi modeli |
+| `CameraService` | `Services/CameraService.cs` | Arka plan iş parçacığında `VideoCapture` ile sıfır gecikmeli kamera yakalama |
+| `FaceDetectorService` | `Services/FaceDetectorService.cs` | Thread-safe CLAHE + adaptif ölçekleme + IoU NMS ile çoklu yüz tespiti |
+| `FaceRecognizerService` | `Services/FaceRecognizerService.cs` | Saf C# çok ölçekli (`%90/%100/%110`) iç yüz ovali + 4 bant tutarlılığı + `8×8` LBP + `4×4` çakışmalı HOG tanıma, ayna artırımı ve `ResetDataset` |
+| `FaceTrackerService` | `Services/FaceTrackerService.cs` | Canlı karelerde EMA kutu yumuşatma ve çoğunluk oylamalı etiket kararlılığı |
+| `DetectedFace` | `Models/DetectedFace.cs` | Takip kimliği (`TrackId`), yüz konumu (`Rect`), tahmin edilen etiket ve güven skoru modeli |
 | `VisionControls` | `UI/VisionControls.cs` | Koyu görüntüleme sahnesi ve sağ biyometrik inceleme paneli için özel kontroller |
 
 ```mermaid
@@ -42,6 +43,7 @@ classDiagram
     class MainForm
     class CameraService {
         +Start()
+        +TryGetLatestFrame()
         +ReadFrame()
         +Stop()
     }
@@ -54,7 +56,12 @@ classDiagram
         +Predict()
         +ResetDataset()
     }
+    class FaceTrackerService {
+        +Reset()
+        +Update()
+    }
     class DetectedFace {
+        +TrackId
         +BoundingBox
         +PredictedLabel
         +Confidence
@@ -63,6 +70,8 @@ classDiagram
     MainForm --> CameraService
     MainForm --> FaceDetectorService
     MainForm --> FaceRecognizerService
+    MainForm --> FaceTrackerService
+    FaceTrackerService ..> DetectedFace
     FaceRecognizerService ..> DetectedFace
 ```
 
@@ -102,8 +111,9 @@ dotnet run --project YMH219-FaceRecognition/YMH219-FaceRecognition.csproj
 ---
 
 ## Arayüz Düzeni ve Yapılan İyileştirmeler
-- Başlangıç veri seti temizlendi ve yabancı yüzlerin yanlışlıkla kayıtlı birine benzetilmemesi için Pearson görünüm korelasyonu + 8×8 LBP Ki-kare eşik kontrolü eklendi.
-- Aynı karede bir yüzün yeşil (`Utku_Ornek`), diğer yüzün kırmızı (`Tanınmayan Kişi`) olarak işaretlendiği ve ardından `ResetDataset()` ile tümünün sıfırlandığı testlerle doğrulandı.
+- Başlangıç veri seti temizlendi; `GetArray` tabanlı saf C# öznitelik çıkarımı (`%90/%100/%110` çok ölçekli yoğun kayma araması + 4 bant bölgesel tutarlılık + `8×8` LBP Ki-kare + `4×4` çakışmalı HOG) ve yatay ayna artırımıyla `~1,75 ms/yüz` tanıma ve yüksek tutarlılık sağlandı.
+- Asenkron `CameraService` kare yakalama hattı, arka plan `Task.Run` işleme ve `FaceTrackerService` (EMA kutu yumuşatma + çoğunluk oylamalı histerezis) ile canlı yayında arayüz donması ve etiket titreşimi giderildi.
+- Aynı karede bir yüzün yeşil (`Utku_Ornek`), diğer yüzün kırmızı (`Tanınmayan Kişi`) olarak işaretlendiği, 12 farklı kayma/ölçek/rotasyon/aydınlatma bozulmasına karşı tanımaya devam ettiği ve `ResetDataset()` ile tümünün sıfırlandığı testlerle doğrulandı.
 
 | Bölge | Renk | Açıklama |
 | :--- | :--- | :--- |

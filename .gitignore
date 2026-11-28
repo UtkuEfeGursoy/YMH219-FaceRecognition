@@ -1,0 +1,20 @@
+# Visual Studio & .NET
+.vs/
+bin/
+obj/
+out/
+PublishProfiles/
+TestResults/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+*.cache
+*.db
+*.opendb
+*.VC.db
+*.VC.VC.opendb
+*.log
+
+# Captured local runtime faces (keep sample dataset README only)
+Captures/

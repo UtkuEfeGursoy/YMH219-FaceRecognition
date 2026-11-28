@@ -30,8 +30,8 @@ public partial class MainForm : Form
     private void MainForm_Load(object? sender, EventArgs e)
     {
         splitAna.FixedPanel = FixedPanel.Panel2;
-        splitAna.Panel2MinSize = 310;
-        splitAna.SplitterDistance = Math.Max(560, splitAna.ClientSize.Width - 350);
+        splitAna.Panel2MinSize = 350;
+        splitAna.SplitterDistance = Math.Max(540, splitAna.ClientSize.Width - 390);
 
         try
         {
@@ -297,6 +297,23 @@ public partial class MainForm : Form
         int w = Math.Min(r.Width, width - x);
         int h = Math.Min(r.Height, height - y);
         return new Rect(x, y, Math.Max(1, w), Math.Max(1, h));
+    }
+
+    private void PicGoruntu_Paint(object? sender, PaintEventArgs e)
+    {
+        if (picGoruntu.Image is not null) return;
+
+        using Font titleFont = new("Segoe UI", 12F, FontStyle.Bold);
+        using Font subFont = new("Segoe UI", 9.5F, FontStyle.Regular);
+        using SolidBrush titleBrush = new(Color.FromArgb(242, 242, 247));
+        using SolidBrush subBrush = new(Color.FromArgb(142, 142, 147));
+        using StringFormat fmt = new() { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+
+        int midY = picGoruntu.Height / 2;
+        e.Graphics.DrawString("Kamera veya Görüntü Bekleniyor", titleFont, titleBrush,
+            new RectangleF(20, midY - 34, picGoruntu.Width - 40, 30), fmt);
+        e.Graphics.DrawString("'Kamera Başlat' veya 'Görüntü Seç' butonunu kullanın", subFont, subBrush,
+            new RectangleF(20, midY, picGoruntu.Width - 40, 26), fmt);
     }
 
     private void MainForm_FormClosing(object? sender, FormClosingEventArgs e)

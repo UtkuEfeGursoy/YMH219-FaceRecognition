@@ -141,8 +141,9 @@ partial class MainForm
         cardGoruntu.Controls.Add(pnlGoruntuButonlar);
 
         picGoruntu.Dock = DockStyle.Fill;
-        picGoruntu.BackColor = Color.FromArgb(24, 24, 27);
+        picGoruntu.BackColor = Color.FromArgb(28, 28, 30);
         picGoruntu.SizeMode = PictureBoxSizeMode.Zoom;
+        picGoruntu.Paint += PicGoruntu_Paint;
 
         pnlGoruntuButonlar.Dock = DockStyle.Bottom;
         pnlGoruntuButonlar.BackColor = AppleTheme.CardBackground;
@@ -181,6 +182,17 @@ partial class MainForm
         // Right Inspector Card
         cardInspector.Dock = DockStyle.Fill;
         cardInspector.Padding = new Padding(16);
+        cardInspector.Resize += (_, _) =>
+        {
+            int innerW = Math.Max(200, cardInspector.ClientSize.Width - 32);
+            lstAlgilananYuzler.Width = innerW;
+            lstSiniflar.Width = innerW;
+            txtEtiket.Width = Math.Max(100, innerW - 96);
+            int halfW = (innerW - 10) / 2;
+            btnOrnekEkle.Width = halfW;
+            btnVeriSetiYenile.Left = 16 + halfW + 10;
+            btnVeriSetiYenile.Width = halfW;
+        };
         cardInspector.Controls.AddRange(new Control[]
         {
             lblAlgilananBaslik, lstAlgilananYuzler, lblEgitimBaslik, lblKisiEtiketi,
